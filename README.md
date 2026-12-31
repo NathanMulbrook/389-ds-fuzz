@@ -1,5 +1,8 @@
 # 389-ds-fuzz
 
+The separate-process Centipede LDAP pilot is documented in
+[`centipede/README.md`](centipede/README.md).
+
 ## Toolchain
 
 Build the pinned LLVM 23.1.1 toolchain before building the fuzzers:

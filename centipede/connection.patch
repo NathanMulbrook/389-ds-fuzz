@@ -1,0 +1,70 @@
+diff --git a/ldap/servers/slapd/connection.c b/ldap/servers/slapd/connection.c
+--- a/ldap/servers/slapd/connection.c
++++ b/ldap/servers/slapd/connection.c
+@@ -21,10 +21,11 @@
+ #include "slap.h"
+ #include "prcvar.h"
+ #include "prlog.h" /* for PR_ASSERT */
+ #include "fe.h"
+ #include "threadpool_stats.h"
++#include "centipede_worker.h"
+ #include <sasl/sasl.h>
+ #include <stdbool.h>
+ #if defined(LINUX)
+ #include <netinet/tcp.h> /* for TCP_CORK */
+ #endif
+@@ -1756,10 +1757,12 @@
+ #endif
+     thread_private_snmp_vars_set_idx(*snmp_vars_idx);
+ 
+     while (1) {
+         int is_timedout = 0;
++        uint64_t centipede_connection_id = 0;
++        int centipede_closed = 0;
+         time_t curtime = 0;
+ 
+         if (op_shutdown) {
+             slapi_log_err(SLAPI_LOG_TRACE, "connection_threadmain",
+                           "op_thread received shutdown signal\n");
+@@ -1908,10 +1911,12 @@
+             g_decr_active_threadcnt();
+             return;
+         }
+         maxthreads = conn->c_max_threads_per_conn;
+         more_data = 0;
++        centipede_connection_id = conn->c_connid;
++        ds389_centipede_before_read(centipede_connection_id);
+         ret = connection_read_operation(conn, op, &tag, &more_data);
+         if ((ret == CONN_DONE) || (ret == CONN_TIMEDOUT)) {
+             slapi_log_err(SLAPI_LOG_CONNS, "connection_threadmain",
+                           "conn %" PRIu64 " read not ready due to %d - thread_turbo_flag %d more_data %d "
+                           "ops_initiated %d refcnt %d flags %d\n",
+@@ -2184,10 +2189,15 @@
+                 more_data = 0;
+             } else {
+                 /* normal connection or already established replication connection */
+                 more_data = conn_buffered_data_avail_nolock(conn, &conn_closed) ? 1 : 0;
+             }
++            if ((ret == CONN_DONE || conn_closed ||
++                 (conn->c_flags & CONN_FLAG_CLOSING)) &&
++                !connection_operations_pending(conn, NULL, 0)) {
++                centipede_closed = 1;
++            }
+             if (!more_data) {
+                 if (!thread_turbo_flag) {
+                     int32_t need_wakeup = 0;
+ 
+                     /*
+@@ -2222,10 +2232,12 @@
+                         need_wakeup = 0;
+                     }
+                 }
+             }
+             pthread_mutex_unlock(&(conn->c_mutex));
++            ds389_centipede_after_operation(centipede_connection_id,
++                                           centipede_closed);
+         }
+     } /* while (1) */
+ }
+ 
+ /* thread need to hold conn->c_mutex before calling this function */
